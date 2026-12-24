@@ -32,16 +32,20 @@ private fun extractTextByViewId(
     source ?: return null
     val nodes = source.findAccessibilityNodeInfosByViewId(viewId)
     try {
-        val node = nodes.firstOrNull()?.takeUnless { ignoreFocused && it.isFocused }
-        return processExtractedText(node?.text?.toString())
+        val node = nodes.firstOrNull()
+        return takeUrlBarText(node?.text?.toString(), node?.isFocused == true, ignoreFocused)
     } finally {
         nodes.forEach { it.recycle() }
         source.recycle()
     }
 }
 
-private fun extractTextByViewId(event: AccessibilityEvent, viewId: String): String? =
-    extractTextByViewId(event.source, viewId)
+private fun extractTextByViewId(
+    event: AccessibilityEvent,
+    viewId: String,
+    ignoreFocused: Boolean = false,
+): String? =
+    extractTextByViewId(event.source, viewId, ignoreFocused)
 
 class WebWatcher : AccessibilityService() {
 
@@ -84,6 +88,13 @@ class WebWatcher : AccessibilityService() {
     private class TitleFollowUp(val browser: String, val dueAt: Long, val runnable: Runnable)
     private var titleFollowUp: TitleFollowUp? = null
     private var probeFollowUp: TitleFollowUp? = null
+    // Writes long visits in segments while they are open (aw-android#429).
+    private var checkpointPending = false
+    private val checkpointRunnable = Runnable {
+        checkpointPending = false
+        sessionTracker.checkpoint()?.let { logBrowserEvent(it) }
+        scheduleCheckpoint()
+    }
 
     // heartbeat() blocks on the datastore worker for as long as it is busy. Calling it from
     // onAccessibilityEvent ran it on the service's main thread, the same pattern that caused
@@ -99,8 +110,11 @@ class WebWatcher : AccessibilityService() {
         },
     )
 
+    // ignoreFocused: Chrome's NTP omnibox / focused url_bar holds typed text and
+    // the "Search or type URL" placeholder. Recording those as visits leaked
+    // keystrokes (aw-android#409). Same skip Brave already uses.
     private fun extractChromiumUrl(packageName: String, event: AccessibilityEvent): String? =
-        extractTextByViewId(event, "$packageName:id/url_bar")
+        extractTextByViewId(event, "$packageName:id/url_bar", ignoreFocused = true)
 
     private fun extractGeckoUrl(packageName: String, event: AccessibilityEvent): String? =
         // Compose toolbar (current)
@@ -399,6 +413,15 @@ class WebWatcher : AccessibilityService() {
     private fun handleUrl(newUrl : String?, newBrowser: String?) {
         newUrl?.let { Log.i(TAG, "Url: $it, browser: $newBrowser") }
         sessionTracker.handleUrl(newUrl, newBrowser)?.let { logBrowserEvent(it) }
+        scheduleCheckpoint()
+    }
+
+    // One pending check at a time: rescheduling on every event would postpone it forever
+    // while the page keeps emitting events. It stops once no visit is open.
+    private fun scheduleCheckpoint() {
+        if (checkpointPending || sessionTracker.currentBrowser == null) return
+        checkpointPending = true
+        mainHandler.postDelayed(checkpointRunnable, CHECKPOINT_INTERVAL_MS)
     }
 
     private fun handleWindowTitle(newWindowTitle: String) {
@@ -438,6 +461,8 @@ class WebWatcher : AccessibilityService() {
     companion object {
         // Each queued write is one completed page visit, so this covers a long stall.
         private const val MAX_PENDING_WRITES = 256
+        // How often an open visit is checked against BROWSER_SEGMENT_MAX_LENGTH.
+        private const val CHECKPOINT_INTERVAL_MS = 60_000L
 
         internal val GECKO_BROWSER_PACKAGES = setOf(
             "org.mozilla.firefox", "org.ironfoxoss.ironfox", "org.mozilla.fennec_fdroid",
