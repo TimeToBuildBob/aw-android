@@ -7,15 +7,20 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import org.threeten.bp.LocalDate
-import org.threeten.bp.LocalDateTime
-import org.threeten.bp.ZoneId
+import org.threeten.bp.LocalTime
 
 class NotifyWorkerTest {
     @Test
-    fun parseStartOfDayHour_readsNativeSettingAndFallsBack() {
-        assertEquals(6, parseStartOfDayHour("\"06:00\""))
-        assertEquals(4, parseStartOfDayHour("null"))
-        assertEquals(4, parseStartOfDayHour("\"99:00\""))
+    fun parseStartOfDay_preservesMinutesAndLegacyHour() {
+        assertEquals(LocalTime.of(6, 30), parseStartOfDay("\"06:30\""))
+        assertEquals(LocalTime.of(6, 0), parseStartOfDay("6"))
+    }
+
+    @Test
+    fun parseStartOfDay_fallsBackForMissingOrInvalidSetting() {
+        for (setting in listOf("null", "\"99:00\"", "\"06:60\"", "\"06:xx\"")) {
+            assertEquals(setting, LocalTime.of(4, 0), parseStartOfDay(setting))
+        }
     }
 
     @Test
@@ -137,6 +142,21 @@ class NotifyWorkerTest {
     }
 
     @Test
+    fun notifyOptInMigration_restoredBackupKeepsAlertsOnDespiteFreshInstallTimes() {
+        // A pre-opt-in backup restored onto a new phone: install times look fresh,
+        // but the datastore was already there (ActivityWatch/aw-android#405).
+        val isUpgrade = notifyOptInIsUpgrade(installTimesShowUpgrade = false, existingData = true)
+        assertTrue(isUpgrade)
+        val migrated = notifyOptInMigrationValue("null", isUpgrade)!!
+        assertTrue(JSONObject(migrated).getBoolean("enabled"))
+        assertEquals("All", alertsFromSetting(migrated)[0].label)
+
+        assertTrue(notifyOptInIsUpgrade(installTimesShowUpgrade = true, existingData = false))
+        assertTrue(notifyOptInIsUpgrade(installTimesShowUpgrade = true, existingData = true))
+        assertFalse(notifyOptInIsUpgrade(installTimesShowUpgrade = false, existingData = false))
+    }
+
+    @Test
     fun notifyOptInMigration_configWithoutFlagIsMarkedEnabledAndKeepsAlerts() {
         val before = """{"alerts":[{"category":"Work","thresholds_minutes":[30]}]}"""
         for (isUpgrade in listOf(true, false)) {
@@ -184,19 +204,6 @@ class NotifyWorkerTest {
         }
     }
 
-    @Test
-    fun logicalDayDate_usesPreviousDateBeforeConfiguredBoundary() {
-        val now = LocalDateTime.of(2026, 7, 24, 3, 59).atZone(ZoneId.of("UTC"))
-
-        assertEquals(LocalDate.of(2026, 7, 23), logicalDayDate(now, 4))
-    }
-
-    @Test
-    fun logicalDayDate_usesCurrentDateAtConfiguredBoundary() {
-        val now = LocalDateTime.of(2026, 7, 24, 4, 0).atZone(ZoneId.of("UTC"))
-
-        assertEquals(LocalDate.of(2026, 7, 24), logicalDayDate(now, 4))
-    }
 
     @Test
     fun parseAlerts_parsesAggregateAlert() {
