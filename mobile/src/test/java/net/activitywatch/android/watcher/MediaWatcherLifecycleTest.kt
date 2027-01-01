@@ -2,8 +2,13 @@ package net.activitywatch.android.watcher
 
 import android.app.Application
 import android.content.Context
+import android.media.MediaMetadata
+import android.media.session.MediaSession
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
 import android.os.Handler
 import net.activitywatch.android.RustInterface
+import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -19,6 +24,8 @@ import org.robolectric.annotation.Config
 import org.robolectric.annotation.Implementation
 import org.robolectric.annotation.Implements
 import org.robolectric.annotation.RealObject
+import org.threeten.bp.Instant
+import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
@@ -42,6 +49,8 @@ class MediaWatcherLifecycleTest {
         FakeRustInterface.bucketsError = null
         FakeRustInterface.onConstruct = null
         FakeRustInterface.createdBuckets.clear()
+        FakeRustInterface.recordedEvents.clear()
+        FakeRustInterface.writes.clear()
     }
 
     @Test
@@ -95,6 +104,30 @@ class MediaWatcherLifecycleTest {
 
         assertNotNull("reconnect must initialize RustInterface", field("ri").get(service))
         service.onDestroy()
+    }
+
+    @Test
+    fun `what is playing is written before the process is ended on purpose`() {
+        val service = Robolectric.buildService(MediaWatcher::class.java).create().get()
+        try {
+            val handler = field("handler").get(service) as Handler
+            @Suppress("UNCHECKED_CAST")
+            val segments = field("segments").get(service) as MediaPlaybackSegments<Any>
+            handler.post {
+                method("canCollect").invoke(service)
+                segments.observe("player", "song", JSONObject(), true, Instant.now().minusSeconds(60))
+            }
+            shadowOf(handler.looper).idle()
+            FakeRustInterface.writes.clear()
+
+            MediaWatcher.saveOpenPlayback()
+
+            assertEquals(listOf("aw-watcher-android-media"), FakeRustInterface.writes.toList())
+        } finally {
+            service.onDestroy()
+        }
+        // Without a running watcher there is nothing to wait for.
+        MediaWatcher.saveOpenPlayback()
     }
 
     @Test
@@ -165,6 +198,118 @@ class MediaWatcherLifecycleTest {
         }
     }
 
+    @Test
+    fun `reconnect with paused session does not emit a duplicate paused event`() {
+        val service = Robolectric.buildService(MediaWatcher::class.java).create().get()
+        val sessionManager = service.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+        val session = MediaSession(service, "reconnect-test")
+        val controller = session.controller
+        try {
+            val handler = field("handler").get(service) as Handler
+            val playing = PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build()
+            val paused = PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED, 0, 0f).build()
+            val metadata = MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Track A").build()
+            shadowOf(controller).apply {
+                setPackageName(service.packageName)
+                setMetadata(metadata)
+                setPlaybackState(playing)
+            }
+            shadowOf(sessionManager).addController(controller)
+
+            service.onListenerConnected()
+            shadowOf(handler.looper).idle()
+
+            shadowOf(controller).setPlaybackState(paused)
+            shadowOf(controller).executeOnPlaybackStateChanged(paused)
+            shadowOf(handler.looper).idle()
+
+            fun pausedTrackAEvents() = FakeRustInterface.recordedEvents.filter { event ->
+                val data = event.getJSONObject("data")
+                data.getString("title") == "Track A" && data.getString("state") == "paused"
+            }
+
+            assertEquals("live pause must emit once", 1, pausedTrackAEvents().size)
+
+            service.onListenerDisconnected()
+            shadowOf(handler.looper).idle()
+            service.onListenerConnected()
+            shadowOf(handler.looper).idle()
+
+            assertEquals(
+                "reconnect must not emit a duplicate paused event",
+                1,
+                pausedTrackAEvents().size,
+            )
+
+            // Disappearing while disconnected must prune cleanly on reconnect without crashing.
+            service.onListenerDisconnected()
+            shadowOf(handler.looper).idle()
+            shadowOf(sessionManager).clearControllers()
+            service.onListenerConnected()
+            shadowOf(handler.looper).idle()
+            assertEquals(1, pausedTrackAEvents().size)
+        } finally {
+            shadowOf(sessionManager).clearControllers()
+            session.release()
+            service.onDestroy()
+        }
+    }
+
+    @Test
+    fun `fresh listener connect with already paused session does not emit paused event`() {
+        val app = org.robolectric.RuntimeEnvironment.getApplication()
+        val sessionManager = app.getSystemService(Context.MEDIA_SESSION_SERVICE) as MediaSessionManager
+        val session = MediaSession(app, "already-paused-test")
+        val controller = session.controller
+        val playing = PlaybackState.Builder().setState(PlaybackState.STATE_PLAYING, 0, 1f).build()
+        val paused = PlaybackState.Builder().setState(PlaybackState.STATE_PAUSED, 0, 0f).build()
+        val metadata = MediaMetadata.Builder().putString(MediaMetadata.METADATA_KEY_TITLE, "Existing Paused").build()
+        shadowOf(controller).apply {
+            setPackageName(app.packageName)
+            setMetadata(metadata)
+            setPlaybackState(paused)
+        }
+        shadowOf(sessionManager).addController(controller)
+
+        val service = Robolectric.buildService(MediaWatcher::class.java).create().get()
+        try {
+            val handler = field("handler").get(service) as Handler
+            service.onListenerConnected()
+            shadowOf(handler.looper).idle()
+
+            assertTrue(
+                "fresh connect must not fabricate paused event: ${FakeRustInterface.recordedEvents}",
+                FakeRustInterface.recordedEvents.isEmpty(),
+            )
+
+            // A redundant paused callback for the same unchanged state must stay suppressed.
+            shadowOf(controller).executeOnPlaybackStateChanged(paused)
+            shadowOf(handler.looper).idle()
+            assertTrue(
+                "redundant paused callback must stay suppressed: ${FakeRustInterface.recordedEvents}",
+                FakeRustInterface.recordedEvents.isEmpty(),
+            )
+
+            // A real play -> pause transition after connect must still emit once.
+            shadowOf(controller).setPlaybackState(playing)
+            shadowOf(controller).executeOnPlaybackStateChanged(playing)
+            shadowOf(handler.looper).idle()
+            shadowOf(controller).setPlaybackState(paused)
+            shadowOf(controller).executeOnPlaybackStateChanged(paused)
+            shadowOf(handler.looper).idle()
+
+            val pausedEvents = FakeRustInterface.recordedEvents.filter { event ->
+                val data = event.getJSONObject("data")
+                data.getString("title") == "Existing Paused" && data.getString("state") == "paused"
+            }
+            assertEquals("live play -> pause must emit once", 1, pausedEvents.size)
+        } finally {
+            shadowOf(sessionManager).clearControllers()
+            session.release()
+            service.onDestroy()
+        }
+    }
+
     /**
      * Replaces only the constructor (native library loading) and the native datastore
      * calls, so the real bucket helpers run against them.
@@ -179,6 +324,9 @@ class MediaWatcherLifecycleTest {
             @Volatile var bucketsError: String? = null
             @Volatile var onConstruct: (() -> Unit)? = null
             val createdBuckets: MutableList<String> = java.util.Collections.synchronizedList(mutableListOf())
+            val recordedEvents: MutableList<JSONObject> = java.util.Collections.synchronizedList(mutableListOf())
+            // The bucket of every event written.
+            val writes = CopyOnWriteArrayList<String>()
         }
 
         @Implementation
@@ -191,15 +339,22 @@ class MediaWatcherLifecycleTest {
 
         @Implementation
         fun getBuckets(): String =
-            bucketsError?.let { org.json.JSONObject().put("error", it).toString() }
-                ?: org.json.JSONObject().apply {
-                    createdBuckets.forEach { put(it, org.json.JSONObject()) }
+            bucketsError?.let { JSONObject().put("error", it).toString() }
+                ?: JSONObject().apply {
+                    createdBuckets.forEach { put(it, JSONObject()) }
                 }.toString()
 
         @Implementation
         fun createBucket(bucket: String): String {
-            createdBuckets.add(org.json.JSONObject(bucket).getString("id"))
+            createdBuckets.add(JSONObject(bucket).getString("id"))
             return "Bucket successfully created"
+        }
+
+        @Implementation
+        fun heartbeat(bucketId: String, event: String, pulsetime: Double): String {
+            recordedEvents.add(JSONObject(event))
+            writes.add(bucketId)
+            return "ok"
         }
     }
 }

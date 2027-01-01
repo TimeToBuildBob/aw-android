@@ -16,7 +16,7 @@
     <string name="accessibility_service_description">允许 ActivityWatch 读取浏览器中的网址和标题。</string>
 
     <string name="accessibility_disclosure_title">网页浏览追踪</string>
-    <string name="accessibility_disclosure_message">为了追踪你的网页浏览活动，ActivityWatch 会使用 Android 的无障碍 API，在你浏览时读取浏览器中的网址和页面标题。\n\n这些数据仅在你的设备上处理和存储，绝不会发送给 ActivityWatch 开发者或任何第三方。\n\n如果你同意，请在下一个界面的无障碍设置中启用 ActivityWatch。此功能为可选项——不启用也不影响应用的其他功能。</string>
+    <string name="accessibility_disclosure_message">为了追踪你的网页浏览活动，ActivityWatch 会使用 Android 的无障碍 API，在你浏览时读取浏览器中的网址和页面标题。\n\n这也包括隐私标签页和无痕标签页，ActivityWatch 无法将它们与普通标签页区分开。如果不想记录这些标签页，请先在菜单中选择“暂停网页和媒体记录”。\n\n这些数据仅在你的设备上处理和存储，绝不会发送给 ActivityWatch 开发者或任何第三方。\n\n如果你同意，请在下一个界面的无障碍设置中启用 ActivityWatch。此功能为可选项——不启用也不影响应用的其他功能。</string>
     <string name="accessibility_disclosure_agree">同意</string>
     <string name="accessibility_disclosure_decline">不用了</string>
 
@@ -63,7 +63,8 @@
     <string name="auth_api_key_none">（无）</string>
     <string name="auth_copy_key">复制密钥</string>
     <string name="auth_regenerate_key">重新生成密钥</string>
-    <string name="auth_help_text">启用后，ActivityWatch 客户端（浏览器、桌面应用）必须携带此密钥才能访问数据。在网址中使用该密钥：\n\nhttp://localhost:5600/?token=YOUR_KEY\n\n更改将在重启应用后生效。</string>
+    <string name="auth_help_text">启用后，ActivityWatch 客户端（浏览器、桌面应用）必须携带此密钥才能访问数据。在网址中使用该密钥：\n\nhttp://localhost:5600/?token=YOUR_KEY\n\n新的密钥或设置将在 ActivityWatch 重启后生效。</string>
+    <string name="auth_restart_app">重启 ActivityWatch</string>
 
     <!-- Sync settings screen -->
     <string name="sync_enable">启用同步</string>
